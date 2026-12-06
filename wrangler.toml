@@ -1,10 +1,19 @@
-name = "the-gioi-dao-tri-thuc"
+name = "app-dao-tri-thuc-4mon"
+main = "worker.ts"
 compatibility_date = "2026-01-01"
-pages_build_output_dir = "dist"
 
-# Khi triển khai bằng giao diện web Cloudflare Pages, bạn gắn D1 Database (biến DB)
-# trực tiếp trong mục Settings -> Bindings trên Dashboard.
-# Nếu dùng dòng lệnh Wrangler CLI, hãy bỏ dấu # bên dưới và điền đúng database_id của bạn:
+[build]
+command = "npm run build"
+
+[assets]
+directory = "dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*"]
+
+# Khi gắn cơ sở dữ liệu D1 trên giao diện web Cloudflare:
+# Vào Settings -> Bindings -> Add -> D1 database (Variable name: DB)
+# Hoặc nếu dùng Wrangler CLI, bỏ dấu # bên dưới và điền database_id của bạn:
 # [[d1_databases]]
 # binding = "DB"
 # database_name = "knowledge-islands-db"

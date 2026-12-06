@@ -674,7 +674,16 @@ async function authenticate(
 
 export async function onRequest(context: PagesContext): Promise<Response> {
   const { request, env } = context;
-  const db = env.DB;
+  const db = env?.DB;
+  if (!db) {
+    return json(
+      {
+        error:
+          'Chưa gắn cơ sở dữ liệu Cloudflare D1 (biến binding tên DB). Hãy vào Settings -> Bindings -> Add -> D1 database (Variable name: DB) rồi triển khai lại.',
+      },
+      503
+    );
+  }
   await ensureSeeded(db);
 
   const url = new URL(request.url);
