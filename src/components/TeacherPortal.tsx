@@ -97,6 +97,7 @@ export function TeacherPortal({
     needsFirstRunSetup: boolean;
     envOverrideActive: boolean;
   } | null>(null);
+  const [setupStatusError, setSetupStatusError] = useState<string | null>(null);
 
   // Auth Form State
   const [authUser, setAuthUser] = useState(schoolSettings?.rememberedTeacherUsername ?? '');
@@ -196,10 +197,20 @@ export function TeacherPortal({
   const [previewCert, setPreviewCert] = useState<CertificateRecord | null>(null);
   const [batchPrintCerts, setBatchPrintCerts] = useState(false);
 
+  async function checkSetupStatus() {
+    setSetupStatusError(null);
+    try {
+      const s = await fetchTeacherSetupStatus();
+      setSetupStatus(s);
+    } catch (err) {
+      setSetupStatusError(
+        err instanceof Error ? err.message : 'Không thể kết nối máy chủ kiểm tra tài khoản giáo viên.'
+      );
+    }
+  }
+
   useEffect(() => {
-    fetchTeacherSetupStatus()
-      .then((s) => setSetupStatus(s))
-      .catch(() => setSetupStatus({ needsFirstRunSetup: false, envOverrideActive: false }));
+    void checkSetupStatus();
 
     return () => {
       if (bannerTimerRef.current !== null) {
@@ -774,6 +785,19 @@ export function TeacherPortal({
                     : 'Đăng nhập bằng tài khoản giáo viên để quản lý lớp học, mã học sinh và câu hỏi.'}
               </p>
             </div>
+
+            {setupStatusError && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-800 flex items-center justify-between gap-2">
+                <span>{setupStatusError}</span>
+                <button
+                  type="button"
+                  onClick={() => void checkSetupStatus()}
+                  className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer"
+                >
+                  Thử lại
+                </button>
+              </div>
+            )}
 
             <form onSubmit={handleAuthSubmit} className="space-y-3.5">
               {(!setupStatus?.envOverrideActive || setupStatus?.needsFirstRunSetup) && (

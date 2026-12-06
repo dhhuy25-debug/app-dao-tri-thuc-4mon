@@ -54,6 +54,24 @@ interface D1PreparedStatement {
 
 interface D1Database {
   prepare(query: string): D1PreparedStatement;
+  batch?<T = Record<string, unknown>>(
+    statements: D1PreparedStatement[]
+  ): Promise<Array<{ success: boolean; results?: T[] }>>;
+}
+
+let isolateSeeded = false;
+
+async function runD1Batch(db: D1Database, stmts: D1PreparedStatement[]): Promise<void> {
+  if (stmts.length === 0) return;
+  if (typeof db.batch === 'function') {
+    for (let i = 0; i < stmts.length; i += 30) {
+      await db.batch(stmts.slice(i, i + 30));
+    }
+    return;
+  }
+  for (const s of stmts) {
+    await s.run();
+  }
 }
 
 interface Env {
@@ -366,71 +384,139 @@ async function getSchoolSettingsD1(db: D1Database): Promise<SchoolSettings> {
 }
 
 async function ensureSeeded(db: D1Database): Promise<void> {
-  await db
-    .prepare(
-      `CREATE TABLE IF NOT EXISTS app_settings (
-         key TEXT PRIMARY KEY,
-         value TEXT NOT NULL,
-         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-       )`
-    )
-    .run();
+  if (isolateSeeded) return;
 
-  const cnt = await db.prepare(`SELECT COUNT(*) as cnt FROM islands`).first<{ cnt: number }>();
-  if ((cnt?.cnt ?? 0) === 0) {
-    for (const isl of ISLAND_SEEDS) {
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO islands (id, order_num, title, subject_name, theme_title, mascot_name, certificate_title, description)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(
-          isl.id,
-          isl.orderNum,
-          isl.title,
-          isl.subjectName,
-          isl.themeTitle,
-          isl.mascotName,
-          isl.certificateTitle,
-          isl.description
-        )
-        .run();
-    }
+  let state: {
+    icnt: number;
+    qcnt: number;
+    cleared: string | null;
+    v2: string | null;
+  } | null = null;
+
+  try {
+    state = await db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM islands) AS icnt,
+           (SELECT COUNT(*) FROM questions) AS qcnt,
+           (SELECT value FROM app_settings WHERE key = 'questions_cleared') AS cleared,
+           (SELECT value FROM app_settings WHERE key = 'seed_v2_50_applied') AS v2`
+      )
+      .first<{
+        icnt: number;
+        qcnt: number;
+        cleared: string | null;
+        v2: string | null;
+      }>();
+  } catch {
     await db
-      .prepare(`INSERT OR IGNORE INTO classes (id, name, grade_level, school_year) VALUES ('cls-5a', '5A', 'Khối 5', '2025-2026')`)
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS app_settings (
+           key TEXT PRIMARY KEY,
+           value TEXT NOT NULL,
+           updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+         )`
+      )
       .run();
-    await db
-      .prepare(`INSERT OR IGNORE INTO classes (id, name, grade_level, school_year) VALUES ('cls-5b', '5B', 'Khối 5', '2025-2026')`)
-      .run();
-    await db
-      .prepare(`INSERT OR IGNORE INTO classes (id, name, grade_level, school_year) VALUES ('cls-4a', '4A', 'Khối 4', '2025-2026')`)
-      .run();
+    const icnt = (await db.prepare(`SELECT COUNT(*) as cnt FROM islands`).first<{ cnt: number }>())?.cnt ?? 0;
+    const qcnt = (await db.prepare(`SELECT COUNT(*) as cnt FROM questions`).first<{ cnt: number }>())?.cnt ?? 0;
+    const cleared = await getAppSettingD1(db, 'questions_cleared', '0');
+    const v2 = await getAppSettingD1(db, 'seed_v2_50_applied', '0');
+    state = { icnt, qcnt, cleared, v2 };
   }
 
-  const qCount = (await db.prepare(`SELECT COUNT(*) as cnt FROM questions`).first<{ cnt: number }>())?.cnt ?? 0;
-  const clearedFlag = await getAppSettingD1(db, 'questions_cleared', '0');
-  const v2Applied = await getAppSettingD1(db, 'seed_v2_50_applied', '0');
-  if (clearedFlag !== '1' && (qCount === 0 || v2Applied !== '1')) {
-    for (const q of SEED_QUESTIONS) {
-      await db
-        .prepare(
-          `INSERT OR IGNORE INTO questions (id, island_id, topic, difficulty, prompt, explanation, is_active)
-           VALUES (?, ?, ?, ?, ?, ?, 1)`
-        )
-        .bind(q.id, q.islandId, q.topic, q.difficulty, q.prompt, q.explanation)
-        .run();
-      for (let i = 0; i < 4; i++) {
-        await db
+  const stmts: D1PreparedStatement[] = [];
+
+  if ((state?.icnt ?? 0) === 0) {
+    for (const isl of ISLAND_SEEDS) {
+      stmts.push(
+        db
           .prepare(
-            `INSERT OR IGNORE INTO question_options (id, question_id, option_index, content, is_correct)
-             VALUES (?, ?, ?, ?, ?)`
+            `INSERT OR IGNORE INTO islands (id, order_num, title, subject_name, theme_title, mascot_name, certificate_title, description)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
           )
-          .bind(`${q.id}-opt-${i}`, q.id, i, q.options[i], i === q.correctIndex ? 1 : 0)
-          .run();
+          .bind(
+            isl.id,
+            isl.orderNum,
+            isl.title,
+            isl.subjectName,
+            isl.themeTitle,
+            isl.mascotName,
+            isl.certificateTitle,
+            isl.description
+          )
+      );
+    }
+    stmts.push(
+      db.prepare(`INSERT OR IGNORE INTO classes (id, name, grade_level, school_year) VALUES ('cls-5a', '5A', 'Khối 5', '2025-2026')`),
+      db.prepare(`INSERT OR IGNORE INTO classes (id, name, grade_level, school_year) VALUES ('cls-5b', '5B', 'Khối 5', '2025-2026')`),
+      db.prepare(`INSERT OR IGNORE INTO classes (id, name, grade_level, school_year) VALUES ('cls-4a', '4A', 'Khối 4', '2025-2026')`)
+    );
+  }
+
+  const qCount = state?.qcnt ?? 0;
+  const clearedFlag = state?.cleared ?? '0';
+  const v2Applied = state?.v2 ?? '0';
+
+  if (clearedFlag !== '1' && (qCount === 0 || v2Applied !== '1')) {
+    // Batch multi-row INSERTs keeping bound params <= 75 (well below D1's 100-param limit per statement)
+    for (let i = 0; i < SEED_QUESTIONS.length; i += 10) {
+      const chunk = SEED_QUESTIONS.slice(i, i + 10);
+      const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, 1)').join(', ');
+      const values: unknown[] = [];
+      for (const q of chunk) {
+        values.push(q.id, q.islandId, q.topic, q.difficulty, q.prompt, q.explanation);
+      }
+      stmts.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO questions (id, island_id, topic, difficulty, prompt, explanation, is_active) VALUES ${placeholders}`
+          )
+          .bind(...values)
+      );
+    }
+
+    const allOpts: Array<{ id: string; qId: string; idx: number; content: string; isCorrect: number }> = [];
+    for (const q of SEED_QUESTIONS) {
+      for (let idx = 0; idx < 4; idx++) {
+        allOpts.push({
+          id: `${q.id}-opt-${idx}`,
+          qId: q.id,
+          idx,
+          content: q.options[idx],
+          isCorrect: idx === q.correctIndex ? 1 : 0,
+        });
       }
     }
-    await setAppSettingD1(db, 'seed_v2_50_applied', '1');
+    for (let i = 0; i < allOpts.length; i += 15) {
+      const chunk = allOpts.slice(i, i + 15);
+      const placeholders = chunk.map(() => '(?, ?, ?, ?, ?)').join(', ');
+      const values: unknown[] = [];
+      for (const o of chunk) {
+        values.push(o.id, o.qId, o.idx, o.content, o.isCorrect);
+      }
+      stmts.push(
+        db
+          .prepare(
+            `INSERT OR IGNORE INTO question_options (id, question_id, option_index, content, is_correct) VALUES ${placeholders}`
+          )
+          .bind(...values)
+      );
+    }
+
+    stmts.push(
+      db
+        .prepare(
+          `INSERT INTO app_settings (key, value, updated_at) VALUES ('seed_v2_50_applied', '1', CURRENT_TIMESTAMP)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`
+        )
+    );
   }
+
+  if (stmts.length > 0) {
+    await runD1Batch(db, stmts);
+  }
+  isolateSeeded = true;
 }
 
 async function getProgressMap(
@@ -580,15 +666,28 @@ async function buildSessionStateD1(db: D1Database, sessionId: string): Promise<G
       image_url: string | null;
     }>();
 
-  const questions = [];
-  for (const sq of sqRows) {
+  const optByQuestion = new Map<string, Map<string, { id: string; content: string }>>();
+  if (sqRows.length > 0) {
+    const qIds = sqRows.map((sq) => sq.question_id);
+    const placeholders = qIds.map(() => '?').join(', ');
+    const { results: allOpts } = await db
+      .prepare(`SELECT id, question_id, content FROM question_options WHERE question_id IN (${placeholders})`)
+      .bind(...qIds)
+      .all<{ id: string; question_id: string; content: string }>();
+    for (const o of allOpts) {
+      let map = optByQuestion.get(o.question_id);
+      if (!map) {
+        map = new Map();
+        optByQuestion.set(o.question_id, map);
+      }
+      map.set(o.id, { id: o.id, content: o.content });
+    }
+  }
+
+  const questions = sqRows.map((sq) => {
     const optionIds = JSON.parse(sq.current_option_order) as string[];
-    const { results: opts } = await db
-      .prepare(`SELECT id, content FROM question_options WHERE question_id = ?`)
-      .bind(sq.question_id)
-      .all<{ id: string; content: string }>();
-    const optMap = new Map(opts.map((o) => [o.id, o]));
-    questions.push({
+    const optMap = optByQuestion.get(sq.question_id) ?? new Map();
+    return {
       sessionQuestionId: sq.id,
       questionId: sq.question_id,
       order: sq.question_order,
@@ -604,8 +703,8 @@ async function buildSessionStateD1(db: D1Database, sessionId: string): Promise<G
       options: optionIds
         .map((oid) => optMap.get(oid))
         .filter((o): o is { id: string; content: string } => Boolean(o)),
-    });
-  }
+    };
+  });
 
   return {
     sessionId: s.id,
@@ -684,11 +783,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       503
     );
   }
-  await ensureSeeded(db);
+  try {
+    await ensureSeeded(db);
 
-  const url = new URL(request.url);
-  const path = url.pathname.replace(/^\/api/, '');
-  const method = request.method.toUpperCase();
+    const url = new URL(request.url);
+    const path = url.pathname.replace(/^\/api/, '');
+    const method = request.method.toUpperCase();
 
   if (method === 'GET' && path === '/health') {
     return json({ ok: true, storage: 'cloudflare-d1' });
@@ -975,12 +1075,23 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
     const shuffledLuck = shuffleWeb(LUCK_DECK);
 
+    const qIds10 = picked10.map((q) => q.id);
+    const placeholders10 = qIds10.map(() => '?').join(', ');
+    const { results: allPickedOpts } = await db
+      .prepare(`SELECT id, question_id, is_correct FROM question_options WHERE question_id IN (${placeholders10})`)
+      .bind(...qIds10)
+      .all<{ id: string; question_id: string; is_correct: number }>();
+    const optsByQ = new Map<string, Array<{ id: string; is_correct: number }>>();
+    for (const o of allPickedOpts) {
+      const list = optsByQ.get(o.question_id) ?? [];
+      list.push({ id: o.id, is_correct: o.is_correct });
+      optsByQ.set(o.question_id, list);
+    }
+
+    const sqStmts: D1PreparedStatement[] = [];
     for (let i = 0; i < picked10.length; i++) {
       const q = picked10[i];
-      const { results: opts } = await db
-        .prepare(`SELECT id, is_correct FROM question_options WHERE question_id = ?`)
-        .bind(q.id)
-        .all<{ id: string; is_correct: number }>();
+      const opts = optsByQ.get(q.id) ?? [];
       const shuffledIds = shuffleWeb(opts.map((o) => o.id));
       const luckEvent = shuffledLuck[i] ?? 'normal';
       let eliminatedOptionId: string | null = null;
@@ -988,14 +1099,16 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         const wrongOpts = shuffleWeb(opts.filter((o) => o.is_correct !== 1));
         eliminatedOptionId = wrongOpts[0]?.id ?? null;
       }
-      await db
-        .prepare(
-          `INSERT INTO session_questions (id, session_id, question_id, question_order, attempt_count, is_resolved, points_earned, current_option_order, luck_event, eliminated_option_id)
-           VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?)`
-        )
-        .bind(crypto.randomUUID(), sessionId, q.id, i + 1, JSON.stringify(shuffledIds), luckEvent, eliminatedOptionId)
-        .run();
+      sqStmts.push(
+        db
+          .prepare(
+            `INSERT INTO session_questions (id, session_id, question_id, question_order, attempt_count, is_resolved, points_earned, current_option_order, luck_event, eliminated_option_id)
+             VALUES (?, ?, ?, ?, 0, 0, 0, ?, ?, ?)`
+          )
+          .bind(crypto.randomUUID(), sessionId, q.id, i + 1, JSON.stringify(shuffledIds), luckEvent, eliminatedOptionId)
+      );
     }
+    await runD1Batch(db, sqStmts);
 
     if (prevProg?.status === 'not_started') {
       await db
@@ -1684,9 +1797,18 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           active_sessions: number;
         }>();
 
-      const students: AdminStudentRow[] = [];
-      for (const s of results) {
-        const prog = await getProgressMap(db, s.id);
+      const { results: allProgRows } = await db
+        .prepare(`SELECT student_id, island_id, status, best_score FROM island_progress`)
+        .all<{ student_id: string; island_id: IslandId; status: IslandStatus; best_score: number }>();
+      const progByStudent = new Map<string, Partial<Record<IslandId, { status: IslandStatus; bestScore: number }>>>();
+      for (const p of allProgRows) {
+        const cur = progByStudent.get(p.student_id) ?? {};
+        cur[p.island_id] = { status: p.status, bestScore: p.best_score };
+        progByStudent.set(p.student_id, cur);
+      }
+
+      const students: AdminStudentRow[] = results.map((s) => {
+        const prog = progByStudent.get(s.id) ?? {};
         const scores = {
           math: prog.math?.bestScore ?? 0,
           science: prog.science?.bestScore ?? 0,
@@ -1701,7 +1823,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         };
         const totalScore = scores.math + scores.science + scores.vietnamese + scores.history_geo;
         const islandsPassed = ISLAND_IDS.filter((id) => statuses[id] === 'passed').length;
-        students.push({
+        return {
           id: s.id,
           fullName: s.full_name,
           classId: s.class_id,
@@ -1716,8 +1838,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           totalScore,
           islandsPassed,
           journeyCompleted: islandsPassed === 4,
-        });
-      }
+        };
+      });
       return json({ students });
     }
 
@@ -1883,30 +2005,38 @@ export async function onRequest(context: PagesContext): Promise<Response> {
                 updated_at: string;
               }>();
 
-      const questions: AdminQuestionRow[] = [];
-      for (const q of qRows) {
-        const { results: opts } = await db
-          .prepare(`SELECT id, option_index, content, is_correct FROM question_options WHERE question_id = ? ORDER BY option_index ASC`)
-          .bind(q.id)
-          .all<{ id: string; option_index: number; content: string; is_correct: number }>();
-        questions.push({
-          id: q.id,
-          islandId: q.island_id,
-          topic: q.topic,
-          difficulty: q.difficulty,
-          prompt: q.prompt,
-          imageUrl: q.image_url,
-          explanation: q.explanation,
-          isActive: q.is_active === 1,
-          updatedAt: q.updated_at,
-          options: opts.map((o) => ({
-            id: o.id,
-            optionIndex: o.option_index,
-            content: o.content,
-            isCorrect: o.is_correct === 1,
-          })),
+      const { results: allOptRows } = await db
+        .prepare(
+          `SELECT id, question_id, option_index, content, is_correct FROM question_options ORDER BY option_index ASC`
+        )
+        .all<{ id: string; question_id: string; option_index: number; content: string; is_correct: number }>();
+      const optMap = new Map<
+        string,
+        Array<{ id: string; optionIndex: number; content: string; isCorrect: boolean }>
+      >();
+      for (const o of allOptRows) {
+        const arr = optMap.get(o.question_id) ?? [];
+        arr.push({
+          id: o.id,
+          optionIndex: o.option_index,
+          content: o.content,
+          isCorrect: o.is_correct === 1,
         });
+        optMap.set(o.question_id, arr);
       }
+
+      const questions: AdminQuestionRow[] = qRows.map((q) => ({
+        id: q.id,
+        islandId: q.island_id,
+        topic: q.topic,
+        difficulty: q.difficulty,
+        prompt: q.prompt,
+        imageUrl: q.image_url,
+        explanation: q.explanation,
+        isActive: q.is_active === 1,
+        updatedAt: q.updated_at,
+        options: optMap.get(q.id) ?? [],
+      }));
       return json({ questions });
     }
 
@@ -2091,18 +2221,26 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       }
 
       await setAppSettingD1(db, 'questions_cleared', '1');
+      const importStmts: D1PreparedStatement[] = [];
       for (const v of validItems) {
-        await db
-          .prepare(`INSERT INTO questions (id, island_id, topic, difficulty, prompt, explanation, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)`)
-          .bind(v.id, v.islandId, v.topic, v.difficulty, v.prompt, v.explanation)
-          .run();
+        importStmts.push(
+          db
+            .prepare(
+              `INSERT INTO questions (id, island_id, topic, difficulty, prompt, explanation, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)`
+            )
+            .bind(v.id, v.islandId, v.topic, v.difficulty, v.prompt, v.explanation)
+        );
         for (let i = 0; i < 4; i++) {
-          await db
-            .prepare(`INSERT INTO question_options (id, question_id, option_index, content, is_correct) VALUES (?, ?, ?, ?, ?)`)
-            .bind(`${v.id}-opt-${i}`, v.id, i, v.options[i], i === v.correctIndex ? 1 : 0)
-            .run();
+          importStmts.push(
+            db
+              .prepare(
+                `INSERT INTO question_options (id, question_id, option_index, content, is_correct) VALUES (?, ?, ?, ?, ?)`
+              )
+              .bind(`${v.id}-opt-${i}`, v.id, i, v.options[i], i === v.correctIndex ? 1 : 0)
+          );
         }
       }
+      await runD1Batch(db, importStmts);
       await writeAudit(db, 'teacher', teacherId, 'IMPORT_QUESTIONS', 'question', null, `imported=${validItems.length}`);
       return json({ importedCount: validItems.length }, 201);
     }
@@ -2290,5 +2428,14 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
   }
 
-  return json({ error: 'Endpoint không tồn tại trên Cloudflare Pages Function.' }, 404);
+  return json({ error: 'Endpoint không tồn tại trên Cloudflare Worker.' }, 404);
+  } catch (err) {
+    console.error('Worker API error:', err);
+    return json(
+      {
+        error: err instanceof Error ? `Lỗi máy chủ D1: ${err.message}` : 'Đã xảy ra lỗi xử lý trên máy chủ.',
+      },
+      500
+    );
+  }
 }

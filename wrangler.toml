@@ -11,11 +11,8 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
-# Khi gắn cơ sở dữ liệu D1 trên giao diện web Cloudflare:
-# Vào Settings -> Bindings -> Add -> D1 database (Variable name: DB)
-# Hoặc nếu dùng Wrangler CLI, bỏ dấu # bên dưới và điền database_id của bạn:
-# [[d1_databases]]
-# binding = "DB"
-# database_name = "knowledge-islands-db"
-# database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
-# migrations_dir = "migrations"
+[[d1_databases]]
+binding = "DB"
+database_name = "knowledge-islands-db"
+database_id = "6f6f8576-2d45-4d00-bf18-2bb43d2853f3"
+migrations_dir = "migrations"
