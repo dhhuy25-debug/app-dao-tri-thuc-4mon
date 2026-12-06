@@ -31,6 +31,15 @@ export function getSessionRole(): 'student' | 'teacher' | null {
   return memoryRole;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
 async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -43,7 +52,7 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
   const res = await fetch(url, { ...options, credentials: 'include', headers });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
   if (!res.ok) {
-    throw new Error(data.error || `Lỗi kết nối máy chủ (${res.status})`);
+    throw new ApiError(data.error || `Lỗi kết nối máy chủ (${res.status})`, res.status);
   }
   return data;
 }

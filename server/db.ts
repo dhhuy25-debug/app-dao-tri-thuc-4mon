@@ -40,6 +40,8 @@ function openAndMigrateDatabase(): DatabaseSync {
     instance = new DatabaseSync(dbPath);
   }
 
+  instance.exec(`PRAGMA foreign_keys = ON;`);
+
   const migrationPath = path.resolve(process.cwd(), 'migrations', '0001_init.sql');
   const migrationSql = fs.readFileSync(migrationPath, 'utf8');
   instance.exec(migrationSql);

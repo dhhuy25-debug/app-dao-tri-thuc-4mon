@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import * as XLSX from 'xlsx';
 import {
   ArrowLeft,
@@ -15,6 +15,7 @@ import {
   FileText,
   History,
   KeyRound,
+  Loader2,
   Lock,
   LogOut,
   Plus,
@@ -32,6 +33,7 @@ import {
 } from 'lucide-react';
 import { AVATAR_OPTIONS, ISLAND_BY_ID, ISLAND_CONFIGS } from '../data/islands.ts';
 import {
+  ApiError,
   clearAllAdminQuestions,
   createAdminClass,
   createAdminQuestion,
@@ -46,12 +48,14 @@ import {
   fetchAdminQuestions,
   fetchAdminStudentHistory,
   fetchAdminStudents,
+  fetchBootSession,
   fetchTeacherSetupStatus,
   importAdminQuestions,
   loginTeacher,
   logoutSession,
   regenerateStudentCode,
   revokeStudentSessions,
+  setSessionAuth,
   setupFirstTeacher,
   updateAdminQuestion,
   updateAdminStudent,
@@ -119,7 +123,11 @@ export function TeacherPortal({
   const [questions, setQuestions] = useState<AdminQuestionRow[]>([]);
   const [certificates, setCertificates] = useState<CertificateRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [dashboardLoading, setDashboardLoading] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const didInitAuthUserRef = useRef(false);
+  const bannerTimerRef = useRef<number | null>(null);
 
   // Student Tab Filters & Forms
   const [studentSearch, setStudentSearch] = useState('');
@@ -128,6 +136,7 @@ export function TeacherPortal({
   const [newStudentAvatar, setNewStudentAvatar] = useState<AvatarId>('owl');
   const [newClassName, setNewClassName] = useState('');
   const [editingStudent, setEditingStudent] = useState<AdminStudentRow | null>(null);
+  const [pendingDeleteStudent, setPendingDeleteStudent] = useState<AdminStudentRow | null>(null);
   const [historyModal, setHistoryModal] = useState<{
     studentName: string;
     rows: Array<{
@@ -191,48 +200,87 @@ export function TeacherPortal({
     fetchTeacherSetupStatus()
       .then((s) => setSetupStatus(s))
       .catch(() => setSetupStatus({ needsFirstRunSetup: false, envOverrideActive: false }));
+
+    return () => {
+      if (bannerTimerRef.current !== null) {
+        window.clearTimeout(bannerTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
-    if (schoolSettings?.rememberedTeacherUsername && !authUser) {
+    if (!schoolSettings) return;
+    if (!didInitAuthUserRef.current && schoolSettings.rememberedTeacherUsername) {
       setAuthUser(schoolSettings.rememberedTeacherUsername);
+      didInitAuthUserRef.current = true;
     }
-    if (schoolSettings) {
-      setProfileSchoolName(schoolSettings.schoolName ?? '');
-      setProfileTeacherTitle(schoolSettings.teacherTitle || 'Giáo viên Chủ nhiệm');
-      if (!teacher && schoolSettings.teacherDisplayName) {
-        setProfileTeacherName(schoolSettings.teacherDisplayName);
-      }
+    setProfileSchoolName(schoolSettings.schoolName ?? '');
+    setProfileTeacherTitle(schoolSettings.teacherTitle || 'Giáo viên Chủ nhiệm');
+    if (schoolSettings.teacherDisplayName) {
+      setProfileTeacherName((prev) => prev || schoolSettings.teacherDisplayName);
     }
-  }, [schoolSettings, teacher, authUser]);
+  }, [schoolSettings]);
 
   useEffect(() => {
+    let active = true;
     if (initialTeacher) {
       setTeacher(initialTeacher);
       setProfileTeacherName(initialTeacher.displayName);
-      refreshAllAdminData().catch(() => {});
+      void refreshAllAdminData();
+    } else {
+      fetchBootSession()
+        .then((boot) => {
+          if (!active) return;
+          if (boot.role === 'teacher' && boot.teacher) {
+            setSessionAuth(null, 'teacher');
+            setTeacher(boot.teacher);
+            setProfileTeacherName(boot.teacher.displayName);
+            void refreshAllAdminData();
+          }
+        })
+        .catch(() => {});
     }
+    return () => {
+      active = false;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialTeacher]);
 
   async function refreshAllAdminData() {
-    const [ov, cls, stu, qs, certs, logs] = await Promise.all([
-      fetchAdminOverview(),
-      fetchAdminClasses(),
-      fetchAdminStudents(),
-      fetchAdminQuestions(),
-      fetchAdminCertificates(),
-      fetchAdminAuditLogs(),
-    ]);
-    setOverview(ov);
-    setClasses(cls.classes);
-    if (!newStudentClassId && cls.classes[0]) {
-      setNewStudentClassId(cls.classes[0].id);
+    setDashboardLoading(true);
+    setDashboardError(null);
+    try {
+      const [ov, cls, stu, qs, certs, logs] = await Promise.all([
+        fetchAdminOverview(),
+        fetchAdminClasses(),
+        fetchAdminStudents(),
+        fetchAdminQuestions(),
+        fetchAdminCertificates(),
+        fetchAdminAuditLogs(),
+      ]);
+      setOverview(ov);
+      setClasses(cls.classes);
+      if (cls.classes.length > 0 && !cls.classes.some((c) => c.id === newStudentClassId)) {
+        setNewStudentClassId(cls.classes[0].id);
+      }
+      setStudents(stu.students);
+      setQuestions(qs.questions);
+      setCertificates(certs.certificates);
+      setAuditLogs(logs.logs);
+    } catch (err) {
+      if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        setSessionAuth(null, null);
+        setTeacher(null);
+        setOverview(null);
+        setAuthError('Phiên đăng nhập giáo viên đã hết hạn. Vui lòng đăng nhập lại.');
+        return;
+      }
+      const msg = err instanceof Error ? err.message : 'Không thể tải dữ liệu quản trị.';
+      setDashboardError(msg);
+      throw err;
+    } finally {
+      setDashboardLoading(false);
     }
-    setStudents(stu.students);
-    setQuestions(qs.questions);
-    setCertificates(certs.certificates);
-    setAuditLogs(logs.logs);
   }
 
   async function handleAuthSubmit(e: FormEvent) {
@@ -280,12 +328,23 @@ export function TeacherPortal({
   async function handleTeacherLogout() {
     await logoutSession();
     setTeacher(null);
+    setOverview(null);
     onBackToStudentLogin();
   }
 
   function showMsg(type: 'ok' | 'err', text: string) {
+    if (bannerTimerRef.current !== null) {
+      window.clearTimeout(bannerTimerRef.current);
+      bannerTimerRef.current = null;
+    }
     setBannerMsg({ type, text });
-    window.setTimeout(() => setBannerMsg(null), 5000);
+    bannerTimerRef.current = window.setTimeout(
+      () => {
+        setBannerMsg(null);
+        bannerTimerRef.current = null;
+      },
+      type === 'err' ? 10000 : 6000
+    );
   }
 
   // ================= STUDENT HANDLERS =================
@@ -374,6 +433,7 @@ export function TeacherPortal({
   async function handleDeleteStudent(s: AdminStudentRow) {
     try {
       await deleteAdminStudent(s.id);
+      setPendingDeleteStudent(null);
       await refreshAllAdminData();
       showMsg('ok', `Đã xóa học sinh ${s.fullName}.`);
     } catch (err) {
@@ -432,12 +492,18 @@ export function TeacherPortal({
 
   async function handleSaveQuestion(e: FormEvent) {
     e.preventDefault();
+    const cleanedImg = qForm.imageUrl.trim();
+    if (cleanedImg && !/^https?:\/\//i.test(cleanedImg) && !cleanedImg.startsWith('/')) {
+      showMsg('err', 'URL hình minh họa phải bắt đầu bằng https://, http:// hoặc /.');
+      return;
+    }
+
     const payload = {
       islandId: qForm.islandId,
       topic: qForm.topic,
       difficulty: qForm.difficulty,
       prompt: qForm.prompt,
-      imageUrl: qForm.imageUrl.trim() || null,
+      imageUrl: cleanedImg || null,
       explanation: qForm.explanation,
       options: [qForm.opt0, qForm.opt1, qForm.opt2, qForm.opt3] as [string, string, string, string],
       correctIndex: qForm.correctIndex,
@@ -545,6 +611,16 @@ export function TeacherPortal({
     XLSX.writeFile(wb, 'Mau_Nhap_Cau_Hoi.xlsx');
   }
 
+  function normalizeHeaderToken(cell: unknown): string {
+    return String(cell ?? '')
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'd')
+      .trim()
+      .toLowerCase();
+  }
+
   async function handleImportFile(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -552,19 +628,50 @@ export function TeacherPortal({
 
     try {
       let items: Array<Record<string, unknown>> = [];
-      if (file.name.toLowerCase().endsWith('.json')) {
+      const lowerName = file.name.toLowerCase();
+      if (lowerName.endsWith('.json')) {
         const text = await file.text();
         const parsed = JSON.parse(text);
         items = Array.isArray(parsed) ? parsed : [];
       } else {
-        const buf = await file.arrayBuffer();
-        const wb = XLSX.read(buf);
-        const firstSheet = wb.Sheets[wb.SheetNames[0]];
-        items = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
+        const wb = lowerName.endsWith('.csv')
+          ? XLSX.read(await file.text(), { type: 'string' })
+          : XLSX.read(await file.arrayBuffer(), { type: 'array' });
+        const firstSheetName = wb.SheetNames[0];
+        const firstSheet = firstSheetName ? wb.Sheets[firstSheetName] : undefined;
+        if (!firstSheet) {
+          throw new Error('Không tìm thấy trang dữ liệu (sheet) trong tệp.');
+        }
+
+        // Auto-detect header row even if row 1 is a title banner
+        const matrix = XLSX.utils.sheet_to_json<unknown[]>(firstSheet, { header: 1, defval: '' });
+        let headerRowIdx = 0;
+        const headerSignals = ['cau hoi', 'prompt', 'noi dung', 'dap an a', 'optiona', 'mon hoc', 'island'];
+        for (let r = 0; r < Math.min(matrix.length, 10); r++) {
+          const row = matrix[r] ?? [];
+          const hitCount = row.filter((cell) => {
+            const norm = normalizeHeaderToken(cell);
+            return headerSignals.some((sig) => norm.includes(sig));
+          }).length;
+          if (hitCount >= 2) {
+            headerRowIdx = r;
+            break;
+          }
+        }
+
+        items = XLSX.utils
+          .sheet_to_json<Record<string, unknown>>(firstSheet, { range: headerRowIdx, defval: '' })
+          .filter((row) => Object.values(row).some((val) => String(val ?? '').trim() !== ''));
       }
+
+      if (items.length === 0) {
+        showMsg('err', 'Tệp không có dòng dữ liệu câu hỏi nào để nhập.');
+        return;
+      }
+
       const res = await importAdminQuestions(items);
       await refreshAllAdminData();
-      showMsg('ok', `Đã nhập thành công ${res.importedCount} câu hỏi.`);
+      showMsg('ok', `Đã nhập thành công ${res.importedCount} câu hỏi mới.`);
     } catch (err) {
       showMsg('err', err instanceof Error ? err.message : 'Tệp nhập câu hỏi không hợp lệ.');
     }
@@ -943,6 +1050,26 @@ export function TeacherPortal({
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+        {dashboardError && (
+          <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-3">
+            <span>{dashboardError}</span>
+            <button
+              type="button"
+              onClick={() => void refreshAllAdminData().catch(() => {})}
+              className="px-3.5 py-1.5 rounded-xl bg-rose-700 text-white text-xs font-bold cursor-pointer"
+            >
+              Thử tải lại
+            </button>
+          </div>
+        )}
+
+        {dashboardLoading && !overview && (
+          <div className="py-16 flex flex-col items-center justify-center gap-3 text-slate-600">
+            <Loader2 className="w-7 h-7 animate-spin text-sky-700" />
+            <span className="text-sm font-bold">Đang tải dữ liệu quản trị...</span>
+          </div>
+        )}
+
         {/* ==================== TAB 1: OVERVIEW ==================== */}
         {activeTab === 'overview' && overview && (
           <div className="space-y-6">
@@ -1083,19 +1210,23 @@ export function TeacherPortal({
               <h2 className="text-sm font-extrabold text-slate-900">
                 Nhật ký hoạt động hệ thống gần đây
               </h2>
-              <div className="divide-y divide-slate-100 text-xs">
-                {auditLogs.slice(0, 8).map((log) => (
-                  <div key={log.id} className="py-2 flex items-center justify-between gap-3">
-                    <div className="font-medium text-slate-700">
-                      <span className="font-mono font-bold text-slate-900">{log.action}</span>
-                      {log.details ? ` · ${log.details}` : ''}
+              {auditLogs.length === 0 ? (
+                <div className="py-4 text-xs text-slate-500">Chưa có hoạt động nào được ghi nhận.</div>
+              ) : (
+                <div className="divide-y divide-slate-100 text-xs">
+                  {auditLogs.slice(0, 8).map((log) => (
+                    <div key={log.id} className="py-2 flex items-center justify-between gap-3">
+                      <div className="font-medium text-slate-700">
+                        <span className="font-mono font-bold text-slate-900">{log.action}</span>
+                        {log.details ? ` · ${log.details}` : ''}
+                      </div>
+                      <div className="text-slate-400 font-mono shrink-0">
+                        {new Date(log.createdAt).toLocaleString('vi-VN')}
+                      </div>
                     </div>
-                    <div className="text-slate-400 font-mono shrink-0">
-                      {new Date(log.createdAt).toLocaleString('vi-VN')}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -1149,13 +1280,18 @@ export function TeacherPortal({
                   <select
                     value={newStudentClassId}
                     onChange={(e) => setNewStudentClassId(e.target.value)}
+                    disabled={classes.length === 0}
                     className="px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold"
                   >
-                    {classes.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        Lớp {c.name}
-                      </option>
-                    ))}
+                    {classes.length === 0 ? (
+                      <option value="">-- Tạo lớp trước --</option>
+                    ) : (
+                      classes.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          Lớp {c.name}
+                        </option>
+                      ))
+                    )}
                   </select>
                   <select
                     value={newStudentAvatar}
@@ -1172,7 +1308,8 @@ export function TeacherPortal({
                 <div className="flex justify-end">
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    disabled={!newStudentClassId}
+                    className="px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                   >
                     <Plus className="w-4 h-4" />
                     <span>Thêm học sinh & Cấp mã</span>
@@ -1205,12 +1342,36 @@ export function TeacherPortal({
                 </button>
               </div>
 
+              {pendingDeleteStudent && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-3">
+                  <div className="text-xs font-bold text-rose-900">
+                    Xác nhận xóa học sinh {pendingDeleteStudent.fullName} ({pendingDeleteStudent.className}) và toàn bộ lượt chơi đã lưu?
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteStudent(null)}
+                      className="px-3 py-1 rounded-lg border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteStudent(pendingDeleteStudent)}
+                      className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      Xác nhận xóa
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Students Table */}
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="border-b border-slate-200 text-slate-500">
-                      <th className="py-2.5 pr-3">Học sinh</th>
+                      <th className="py-2.5 pr-3">Họ tên</th>
                       <th className="py-2.5 px-3">Lớp</th>
                       <th className="py-2.5 px-3">Mã đăng nhập</th>
                       <th className="py-2.5 px-3">Tiến độ</th>
@@ -1219,81 +1380,91 @@ export function TeacherPortal({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 tabular-nums">
-                    {filteredStudents.map((s) => (
-                      <tr key={s.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 pr-3 font-bold text-slate-900">{s.fullName}</td>
-                        <td className="py-2.5 px-3 text-slate-600">{s.className}</td>
-                        <td className="py-2.5 px-3 font-mono font-bold text-sky-700">
-                          {s.studentCode}
-                        </td>
-                        <td className="py-2.5 px-3 text-slate-700">
-                          {s.islandsPassed}/4 đảo · {s.totalScore}đ
-                        </td>
-                        <td className="py-2.5 px-3">
-                          {s.isActive ? (
-                            <span className="text-emerald-700 font-bold">Hoạt động</span>
-                          ) : (
-                            <span className="text-rose-600 font-bold">Đang khóa</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 pl-3 text-right">
-                          <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              title="Lịch sử chơi"
-                              onClick={() => handleViewHistory(s)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
-                            >
-                              <History className="w-3.5 h-3.5 text-slate-700" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Sửa thông tin"
-                              onClick={() => setEditingStudent(s)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 text-slate-700" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Cấp lại mã mới"
-                              onClick={() => handleRegenerateCode(s)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
-                            >
-                              <RefreshCw className="w-3.5 h-3.5 text-sky-700" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Thu hồi phiên đăng nhập"
-                              onClick={() => handleRevokeSessions(s)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
-                            >
-                              <KeyRound className="w-3.5 h-3.5 text-amber-700" />
-                            </button>
-                            <button
-                              type="button"
-                              title={s.isActive ? 'Khóa mã' : 'Mở khóa mã'}
-                              onClick={() => handleToggleStudentLock(s)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
-                            >
-                              {s.isActive ? (
-                                <Lock className="w-3.5 h-3.5 text-rose-600" />
-                              ) : (
-                                <Unlock className="w-3.5 h-3.5 text-emerald-600" />
-                              )}
-                            </button>
-                            <button
-                              type="button"
-                              title="Xóa học sinh"
-                              onClick={() => handleDeleteStudent(s)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                            </button>
-                          </div>
+                    {filteredStudents.length === 0 ? (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-xs text-slate-500">
+                          {students.length === 0
+                            ? 'Chưa có học sinh nào. Hãy thêm học sinh ở khung phía trên.'
+                            : 'Không tìm thấy học sinh phù hợp với từ khóa.'}
                         </td>
                       </tr>
-                    ))}
+                    ) : (
+                      filteredStudents.map((s) => (
+                        <tr key={s.id} className="hover:bg-slate-50">
+                          <td className="py-2.5 pr-3 font-bold text-slate-900">{s.fullName}</td>
+                          <td className="py-2.5 px-3 text-slate-600">{s.className}</td>
+                          <td className="py-2.5 px-3 font-mono font-bold text-sky-700">
+                            {s.studentCode}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700">
+                            {s.islandsPassed}/4 đảo · {s.totalScore}đ
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {s.isActive ? (
+                              <span className="text-emerald-700 font-bold">Hoạt động</span>
+                            ) : (
+                              <span className="text-rose-600 font-bold">Đang khóa</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 pl-3 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                title="Lịch sử chơi"
+                                onClick={() => handleViewHistory(s)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <History className="w-3.5 h-3.5 text-slate-700" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Sửa thông tin"
+                                onClick={() => setEditingStudent(s)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5 text-slate-700" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Cấp lại mã mới"
+                                onClick={() => handleRegenerateCode(s)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5 text-sky-700" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Thu hồi phiên đăng nhập"
+                                onClick={() => handleRevokeSessions(s)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                              >
+                                <KeyRound className="w-3.5 h-3.5 text-amber-700" />
+                              </button>
+                              <button
+                                type="button"
+                                title={s.isActive ? 'Khóa mã' : 'Mở khóa mã'}
+                                onClick={() => handleToggleStudentLock(s)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 cursor-pointer"
+                              >
+                                {s.isActive ? (
+                                  <Lock className="w-3.5 h-3.5 text-rose-600" />
+                                ) : (
+                                  <Unlock className="w-3.5 h-3.5 text-emerald-600" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                title="Xóa học sinh"
+                                onClick={() => setPendingDeleteStudent(s)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-rose-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 text-rose-600" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1644,7 +1815,11 @@ export function TeacherPortal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => downloadCertificatePng(cert, profileSchoolName)}
+                        onClick={() => {
+                          downloadCertificatePng(cert, profileSchoolName).catch((err) =>
+                            showMsg('err', err instanceof Error ? err.message : 'Không thể xuất ảnh PNG.')
+                          );
+                        }}
                         className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5 text-sky-700" />
@@ -1652,7 +1827,11 @@ export function TeacherPortal({
                       </button>
                       <button
                         type="button"
-                        onClick={() => downloadCertificatePdf(cert, profileSchoolName)}
+                        onClick={() => {
+                          downloadCertificatePdf(cert, profileSchoolName).catch((err) =>
+                            showMsg('err', err instanceof Error ? err.message : 'Không thể xuất file PDF.')
+                          );
+                        }}
                         className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold flex items-center gap-1 cursor-pointer"
                       >
                         <FileText className="w-3.5 h-3.5 text-rose-600" />
@@ -1890,10 +2069,10 @@ export function TeacherPortal({
                 URL hình minh họa (tuỳ chọn, https://...)
               </label>
               <input
-                type="url"
+                type="text"
                 value={qForm.imageUrl}
                 onChange={(e) => setQForm({ ...qForm, imageUrl: e.target.value })}
-                placeholder="https://..."
+                placeholder="https://... hoặc để trống"
                 className="w-full px-3 py-1.5 rounded-xl border border-slate-300 text-xs"
               />
             </div>

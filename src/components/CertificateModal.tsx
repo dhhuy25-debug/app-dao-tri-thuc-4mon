@@ -22,14 +22,18 @@ export function CertificateModal({
     initialCertificateId ?? certificates[0]?.id ?? ''
   );
   const [exporting, setExporting] = useState<'pdf' | 'png' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const selected = certificates.find((c) => c.id === selectedId) ?? certificates[0] ?? null;
 
   async function handleDownloadPdf(cert: CertificateRecord) {
     setExporting('pdf');
+    setExportError(null);
     try {
       playCertificateSound();
       await downloadCertificatePdf(cert, schoolName);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Không thể xuất file PDF.');
     } finally {
       setExporting(null);
     }
@@ -37,9 +41,12 @@ export function CertificateModal({
 
   async function handleDownloadPng(cert: CertificateRecord) {
     setExporting('png');
+    setExportError(null);
     try {
       playCertificateSound();
       await downloadCertificatePng(cert, schoolName);
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : 'Không thể xuất ảnh PNG.');
     } finally {
       setExporting(null);
     }
@@ -101,7 +108,10 @@ export function CertificateModal({
                     <button
                       key={cert.id}
                       type="button"
-                      onClick={() => setSelectedId(cert.id)}
+                      onClick={() => {
+                        setExportError(null);
+                        setSelectedId(cert.id);
+                      }}
                       className={`px-3 py-1.5 rounded-xl text-xs font-bold border-2 transition-all cursor-pointer flex items-center gap-1.5 ${
                         selected?.id === cert.id
                           ? 'bg-amber-50 border-amber-500 text-[#2a1e17]'
@@ -203,6 +213,12 @@ export function CertificateModal({
                       </div>
                     </div>
                   </div>
+                </div>
+              )}
+
+              {exportError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold print:hidden">
+                  {exportError}
                 </div>
               )}
 

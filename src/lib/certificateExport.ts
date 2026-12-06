@@ -28,6 +28,27 @@ function getThemeColors(cert: CertificateRecord): {
   };
 }
 
+function drawRoundRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  ctx.moveTo(x + radius, y);
+  ctx.lineTo(x + w - radius, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius);
+  ctx.lineTo(x + w, y + h - radius);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  ctx.lineTo(x + radius, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius);
+  ctx.lineTo(x, y + radius);
+  ctx.quadraticCurveTo(x, y, x + radius, y);
+  ctx.closePath();
+}
+
 export async function renderCertificateToCanvas(
   cert: CertificateRecord,
   schoolName?: string
@@ -41,7 +62,10 @@ export async function renderCertificateToCanvas(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Trình duyệt không hỗ trợ xuất ảnh Canvas 2D.');
+  }
   const theme = getThemeColors(cert);
 
   // Background paper
@@ -132,7 +156,7 @@ export async function renderCertificateToCanvas(
   const pillX = (width - pillW) / 2;
   const pillY = 625;
   ctx.beginPath();
-  ctx.roundRect(pillX, pillY, pillW, pillH, 24);
+  drawRoundRectPath(ctx, pillX, pillY, pillW, pillH, 24);
   ctx.fill();
   ctx.stroke();
 

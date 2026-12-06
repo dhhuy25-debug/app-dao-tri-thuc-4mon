@@ -139,6 +139,27 @@ const GAME_META: Record<
 const CANVAS_W = 860;
 const CANVAS_H = 380;
 
+function drawRoundRectPath(
+  context: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  const radius = Math.min(r, w / 2, h / 2);
+  context.moveTo(x + radius, y);
+  context.lineTo(x + w - radius, y);
+  context.quadraticCurveTo(x + w, y, x + w, y + radius);
+  context.lineTo(x + w, y + h - radius);
+  context.quadraticCurveTo(x + w, y + h, x + w - radius, y + h);
+  context.lineTo(x + radius, y + h);
+  context.quadraticCurveTo(x, y + h, x, y + h - radius);
+  context.lineTo(x, y + radius);
+  context.quadraticCurveTo(x, y, x + radius, y);
+  context.closePath();
+}
+
 export function IslandMiniGames({
   islandId,
   questions,
@@ -164,7 +185,7 @@ export function IslandMiniGames({
 
     // Layout unresolved questions cleanly across the 860x380 playfield
     const entities: TargetEntity[] = unresolved.map((sq, idx) => {
-      const cols = Math.min(5, Math.max(2, Math.ceil(unresolved.length / 2)));
+      const cols = unresolved.length === 1 ? 1 : Math.min(5, Math.max(2, Math.ceil(unresolved.length / 2)));
       const col = idx % cols;
       const row = Math.floor(idx / cols);
       const spacingX = (CANVAS_W - 180) / Math.max(1, cols - 1);
@@ -408,6 +429,14 @@ export function IslandMiniGames({
     }
 
     function handleKeyDown(e: KeyboardEvent) {
+      const targetEl = e.target as HTMLElement | null;
+      if (
+        targetEl &&
+        (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(targetEl.tagName) ||
+          targetEl.isContentEditable)
+      ) {
+        return;
+      }
       if (e.code === 'Space' && actionPhase === 'idle') {
         e.preventDefault();
         launchAtTarget(null);
@@ -614,8 +643,10 @@ export function IslandMiniGames({
           // Funny Pirate Boot
           ctx!.fillStyle = '#92400e';
           ctx!.beginPath();
-          ctx!.roundRect(-14, -18, 18, 26, 5);
-          ctx!.roundRect(-14, 2, 30, 14, 6);
+          drawRoundRectPath(ctx!, -14, -18, 18, 26, 5);
+          ctx!.fill();
+          ctx!.beginPath();
+          drawRoundRectPath(ctx!, -14, 2, 30, 14, 6);
           ctx!.fill();
           ctx!.lineWidth = 2.2;
           ctx!.strokeStyle = '#451a03';
@@ -796,17 +827,31 @@ export function IslandMiniGames({
         }
         if (hookLen <= 46) {
           hookLen = 46;
-          actionPhase = 'resolving';
-          resolveTimer = 0.25;
+          if (!lockedTarget) {
+            actionPhase = 'idle';
+            banners.push({
+              x: CANVAS_W / 2,
+              y: 118,
+              text: 'Trượt rồi! Nhắm lại nhé!',
+              color: '#fef08a',
+              life: 0.75,
+            });
+          } else {
+            actionPhase = 'resolving';
+            resolveTimer = 0.25;
+          }
         }
       } else if (actionPhase === 'resolving') {
         resolveTimer -= dt;
-        if (resolveTimer <= 0 && lockedTarget) {
-          const capturedId = lockedTarget.sq.sessionQuestionId;
+        if (resolveTimer <= 0) {
+          if (lockedTarget) {
+            const capturedId = lockedTarget.sq.sessionQuestionId;
+            actionPhase = 'idle';
+            lockedTarget = null;
+            onCapturedRef.current(capturedId);
+            return;
+          }
           actionPhase = 'idle';
-          lockedTarget = null;
-          onCapturedRef.current(capturedId);
-          return;
         }
       }
 
@@ -928,7 +973,7 @@ export function IslandMiniGames({
         // Winch box
         ctx!.fillStyle = '#b45309';
         ctx!.beginPath();
-        ctx!.roundRect(ox - 28, 22, 56, 34, 10);
+        drawRoundRectPath(ctx!, ox - 28, 22, 56, 34, 10);
         ctx!.fill();
         ctx!.strokeStyle = '#451a03';
         ctx!.lineWidth = 3;
@@ -957,7 +1002,7 @@ export function IslandMiniGames({
         ctx!.rotate(aimAngle + Math.PI / 2);
         ctx!.fillStyle = '#f59e0b';
         ctx!.beginPath();
-        ctx!.roundRect(-10, -28, 20, 36, 8);
+        drawRoundRectPath(ctx!, -10, -28, 20, 36, 8);
         ctx!.fill();
         ctx!.strokeStyle = '#78350f';
         ctx!.lineWidth = 2.5;

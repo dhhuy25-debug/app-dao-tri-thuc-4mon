@@ -70,7 +70,9 @@ export function IslandQuestModal({
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [finishing, setFinishing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [reviewLoading, setReviewLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [finishData, setFinishData] = useState<FinishSessionResponse | null>(null);
   const [reviewItems, setReviewItems] = useState<
     Array<{
@@ -86,7 +88,8 @@ export function IslandQuestModal({
 
   async function beginNewSession() {
     setLoading(true);
-    setError(null);
+    setLoadError(null);
+    setActionError(null);
     setSession(null);
     setActiveQuestionId(null);
     setSelectedOptId(null);
@@ -97,7 +100,7 @@ export function IslandQuestModal({
       const res = await startIslandSession(islandId);
       setSession(res.session);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể bắt đầu lượt chơi.');
+      setLoadError(err instanceof Error ? err.message : 'Không thể bắt đầu lượt chơi.');
     } finally {
       setLoading(false);
     }
@@ -121,7 +124,7 @@ export function IslandQuestModal({
     if (currentQuestion.isResolved) return;
 
     setSubmitting(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await submitGameAnswer(
         session.sessionId,
@@ -162,7 +165,7 @@ export function IslandQuestModal({
         playGentleEncourageSound();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể gửi câu trả lời.');
+      setActionError(err instanceof Error ? err.message : 'Không thể gửi câu trả lời.');
     } finally {
       setSubmitting(false);
     }
@@ -174,11 +177,12 @@ export function IslandQuestModal({
       setActiveQuestionId(null);
       setSelectedOptId(null);
       setLastFeedback(null);
+      setActionError(null);
       return;
     }
 
     setFinishing(true);
-    setError(null);
+    setActionError(null);
     try {
       const res = await finishGameSession(session.sessionId);
       setFinishData(res);
@@ -193,20 +197,28 @@ export function IslandQuestModal({
         playGentleEncourageSound();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Không thể tổng kết lượt chơi.');
+      setActionError(err instanceof Error ? err.message : 'Không thể tổng kết lượt chơi.');
     } finally {
       setFinishing(false);
     }
   }
 
   async function handleLoadReview() {
-    if (!session) return;
+    if (!session || reviewLoading) return;
     if (reviewItems) {
       setReviewItems(null);
       return;
     }
-    const res = await fetchSessionReview(session.sessionId);
-    setReviewItems(res.items);
+    setReviewLoading(true);
+    setActionError(null);
+    try {
+      const res = await fetchSessionReview(session.sessionId);
+      setReviewItems(res.items);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Không thể tải lời giải chi tiết.');
+    } finally {
+      setReviewLoading(false);
+    }
   }
 
   const luckMeta = currentQuestion ? LUCK_LABELS[currentQuestion.luckEvent] : null;
@@ -274,21 +286,43 @@ export function IslandQuestModal({
             </div>
           )}
 
-          {error && !loading && (
-            <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm font-semibold space-y-3">
-              <p>{error}</p>
+          {loadError && !loading && (
+            <div className="p-5 rounded-2xl bg-amber-50 border-2 border-amber-300 text-amber-950 text-sm font-semibold space-y-3">
+              <p className="leading-relaxed">{loadError}</p>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={beginNewSession}
+                  className="chibi-btn-gold px-4 py-2 rounded-xl text-xs font-extrabold cursor-pointer"
+                >
+                  Thử lại
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="chibi-btn-wood px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  Quay lại bản đồ
+                </button>
+              </div>
+            </div>
+          )}
+
+          {actionError && !loading && (
+            <div className="px-4 py-2.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs sm:text-sm font-semibold flex items-center justify-between gap-3">
+              <span>{actionError}</span>
               <button
                 type="button"
-                onClick={onClose}
-                className="chibi-btn-wood px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
+                onClick={() => setActionError(null)}
+                className="text-xs font-extrabold underline cursor-pointer shrink-0"
               >
-                Quay lại bản đồ
+                Đóng
               </button>
             </div>
           )}
 
           {/* ACTIVE GAMEPLAY: EITHER 60FPS MINI-GAME PICKER OR ANIMATED QUESTION CARD */}
-          {!loading && !error && session && !finishData && (
+          {!loading && !loadError && session && !finishData && (
             <div className="space-y-4">
               {/* 10-target Progress Strip */}
               <div className="grid grid-cols-10 gap-1.5">
@@ -572,7 +606,7 @@ export function IslandQuestModal({
                     </h3>
                     <p className="text-xs sm:text-sm text-[#5c4938] mt-1">
                       {finishData.passed
-                        ? `Bạn đã đạt danh hiệu "${finishData.newCertificate?.title}" và dựng cờ chiến thắng trên ${island.title}!`
+                        ? `Bạn đã đạt danh hiệu "${finishData.newCertificate?.title ?? island.certificateTitle}" và dựng cờ chiến thắng trên ${island.title}!`
                         : 'Cần trả lời đúng ít nhất 5/10 câu (tính cả lần 1 và lần 2) để vượt đảo. Hãy xem lại lời giải và thử lượt mới nhé!'}
                     </p>
                   </div>
@@ -618,11 +652,18 @@ export function IslandQuestModal({
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <button
                   type="button"
+                  disabled={reviewLoading}
                   onClick={handleLoadReview}
-                  className="chibi-btn-wood px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  className="chibi-btn-wood px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   <Eye className="w-4 h-4" />
-                  <span>{reviewItems ? 'Ẩn lời giải' : 'Xem lại lời giải 10 câu'}</span>
+                  <span>
+                    {reviewLoading
+                      ? 'Đang tải lời giải...'
+                      : reviewItems
+                        ? 'Ẩn lời giải'
+                        : 'Xem lại lời giải 10 câu'}
+                  </span>
                 </button>
 
                 <div className="flex flex-wrap items-center gap-2.5">

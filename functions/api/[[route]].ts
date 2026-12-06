@@ -121,23 +121,49 @@ function extractRawTokenD1(request: Request): string | null {
   return null;
 }
 
+function stripDiacritics(input: string): string {
+  return input
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/đ/g, 'd')
+    .replace(/Đ/g, 'D')
+    .toLowerCase();
+}
+
 function normalizeIslandInput(raw: unknown): IslandId | '' {
-  const val = String(raw ?? '').trim().toLowerCase();
+  const rawStr = String(raw ?? '').trim();
+  const val = rawStr.toLowerCase();
   if (VALID_ISLANDS.has(val as IslandId)) return val as IslandId;
-  if (val.includes('toán') || val.includes('toan') || val === 'math') return 'math';
-  if (val.includes('khoa') || val.includes('tự nhiên') || val.includes('tu nhien') || val === 'science') {
+  const ascii = stripDiacritics(rawStr);
+  if (ascii.includes('toan') || ascii === 'math' || ascii.includes('so hoc')) return 'math';
+  if (
+    ascii.includes('khoa') ||
+    ascii.includes('tu nhien') ||
+    ascii.includes('tnxh') ||
+    ascii === 'science'
+  ) {
     return 'science';
   }
-  if (val.includes('tiếng việt') || val.includes('tieng viet') || val.includes('ngữ văn') || val === 'vietnamese') {
+  if (
+    ascii.includes('tieng viet') ||
+    ascii.includes('ngu van') ||
+    ascii.includes('tap doc') ||
+    ascii.includes('luyen tu') ||
+    ascii === 'vietnamese'
+  ) {
     return 'vietnamese';
   }
   if (
-    val.includes('lịch sử') ||
-    val.includes('lich su') ||
-    val.includes('địa') ||
-    val.includes('dia') ||
-    val.includes('sử') ||
-    val === 'history_geo'
+    ascii.includes('lich su') ||
+    ascii.includes('dia li') ||
+    ascii.includes('dia ly') ||
+    ascii.includes('su - dia') ||
+    ascii.includes('su dia') ||
+    ascii.includes('lsdl') ||
+    ascii.includes('ls-dl') ||
+    ascii === 'su' ||
+    ascii === 'dia' ||
+    ascii === 'history_geo'
   ) {
     return 'history_geo';
   }
@@ -145,10 +171,55 @@ function normalizeIslandInput(raw: unknown): IslandId | '' {
 }
 
 function normalizeDifficultyInput(raw: unknown): DifficultyLevel {
-  const val = String(raw ?? '').trim().toLowerCase();
-  if (val === 'nhận biết' || val === 'nhan biet' || val === 'dễ' || val === 'easy') return 'Nhận biết';
-  if (val === 'vận dụng' || val === 'van dung' || val === 'khó' || val === 'hard') return 'Vận dụng';
+  const ascii = stripDiacritics(String(raw ?? '').trim());
+  if (
+    ascii === 'nhan biet' ||
+    ascii === 'de' ||
+    ascii === 'easy' ||
+    ascii === 'muc 1' ||
+    ascii === '1' ||
+    ascii === 'co ban'
+  ) {
+    return 'Nhận biết';
+  }
+  if (
+    ascii === 'van dung' ||
+    ascii === 'kho' ||
+    ascii === 'hard' ||
+    ascii === 'muc 3' ||
+    ascii === '3' ||
+    ascii === 'nang cao'
+  ) {
+    return 'Vận dụng';
+  }
   return 'Thông hiểu';
+}
+
+function parseCorrectOptionIndex(
+  raw: unknown,
+  opts: [string, string, string, string]
+): number | undefined {
+  const str = String(raw ?? '').trim();
+  if (!str) return undefined;
+  const upper = str.toUpperCase();
+  const directMap: Record<string, number> = {
+    A: 0,
+    B: 1,
+    C: 2,
+    D: 3,
+    '1': 0,
+    '2': 1,
+    '3': 2,
+    '4': 3,
+  };
+  if (directMap[upper] !== undefined) return directMap[upper];
+  const prefixMatch = upper.match(/^(?:ĐÁP ÁN|DAP AN|PHƯƠNG ÁN|PHUONG AN|CÂU|CAU)?\s*([ABCD])(?:[.):\-\s]|$)/);
+  if (prefixMatch && directMap[prefixMatch[1]] !== undefined) {
+    return directMap[prefixMatch[1]];
+  }
+  const lowerStr = str.toLowerCase();
+  const textIdx = opts.findIndex((o) => o.trim().toLowerCase() === lowerStr);
+  return textIdx >= 0 ? textIdx : undefined;
 }
 
 function pickField(item: Record<string, unknown>, keys: string[]): unknown {
@@ -1765,10 +1836,14 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
     if (method === 'GET' && path === '/teacher/questions') {
       const islandFilter = url.searchParams.get('islandId');
+      const includeArchived = url.searchParams.get('includeArchived') === '1';
+      const activeClause = includeArchived ? '' : 'is_active = 1';
       const { results: qRows } =
         islandFilter && VALID_ISLANDS.has(islandFilter as IslandId)
           ? await db
-              .prepare(`SELECT * FROM questions WHERE island_id = ? ORDER BY updated_at DESC, id ASC`)
+              .prepare(
+                `SELECT * FROM questions WHERE island_id = ?${activeClause ? ` AND ${activeClause}` : ''} ORDER BY updated_at DESC, id ASC`
+              )
               .bind(islandFilter)
               .all<{
                 id: string;
@@ -1782,7 +1857,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
                 updated_at: string;
               }>()
           : await db
-              .prepare(`SELECT * FROM questions ORDER BY island_id ASC, updated_at DESC`)
+              .prepare(
+                `SELECT * FROM questions${activeClause ? ` WHERE ${activeClause}` : ''} ORDER BY island_id ASC, updated_at DESC`
+              )
               .all<{
                 id: string;
                 island_id: IslandId;
@@ -1827,7 +1904,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       const islandId = body.islandId as IslandId;
       if (!VALID_ISLANDS.has(islandId)) return json({ error: 'Môn học không hợp lệ.' }, 400);
       const prompt = String(body.prompt ?? '').trim();
-      if (prompt.length < 5) return json({ error: 'Nội dung câu hỏi cần ít nhất 5 ký tự.' }, 400);
+      if (prompt.length < 2) return json({ error: 'Nội dung câu hỏi cần ít nhất 2 ký tự.' }, 400);
       const options = body.options;
       if (!Array.isArray(options) || options.length !== 4 || options.some((o) => typeof o !== 'string' || !o.trim())) {
         return json({ error: 'Cần nhập đầy đủ 4 phương án A, B, C, D.' }, 400);
@@ -1885,55 +1962,138 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
       const items = body.items;
       if (!Array.isArray(items) || items.length === 0) return json({ error: 'Danh sách câu hỏi trống.' }, 400);
-      await setAppSettingD1(db, 'questions_cleared', '1');
-      let imported = 0;
-      for (const raw of items) {
-        const item = raw as Record<string, unknown>;
-        const rawIsland = pickField(item, ['islandId', 'Môn học', 'Môn', 'Hòn đảo', 'Đảo', 'subject']);
+
+      const nonEmptyItems = items.filter((raw) => {
+        if (!raw || typeof raw !== 'object') return false;
+        return Object.values(raw as Record<string, unknown>).some(
+          (v) => v !== undefined && v !== null && String(v).trim() !== ''
+        );
+      });
+      if (nonEmptyItems.length === 0) {
+        return json({ error: 'Tệp tải lên không có dòng dữ liệu câu hỏi nào.' }, 400);
+      }
+
+      const errors: string[] = [];
+      const seenIds = new Set<string>();
+      const validItems: Array<{
+        id: string;
+        islandId: IslandId;
+        topic: string;
+        difficulty: DifficultyLevel;
+        prompt: string;
+        explanation: string;
+        options: [string, string, string, string];
+        correctIndex: number;
+      }> = [];
+
+      for (let idx = 0; idx < nonEmptyItems.length; idx++) {
+        const rowNum = idx + 1;
+        const item = nonEmptyItems[idx] as Record<string, unknown>;
+        const rawIsland = pickField(item, [
+          'islandId',
+          'Môn học',
+          'Môn',
+          'Hòn đảo',
+          'Đảo',
+          'subject',
+          'Tên môn',
+          'Môn thi',
+        ]);
         const islandId = normalizeIslandInput(rawIsland);
-        const prompt = String(pickField(item, ['prompt', 'Câu hỏi', 'Nội dung câu hỏi', 'Nội dung']) || '').trim();
-        const opts = [
-          String(pickField(item, ['optionA', 'Đáp án A', 'Phương án A', 'A']) || '').trim(),
-          String(pickField(item, ['optionB', 'Đáp án B', 'Phương án B', 'B']) || '').trim(),
-          String(pickField(item, ['optionC', 'Đáp án C', 'Phương án C', 'C']) || '').trim(),
-          String(pickField(item, ['optionD', 'Đáp án D', 'Phương án D', 'D']) || '').trim(),
-        ];
-        const corrMap: Record<string, number> = { A: 0, B: 1, C: 2, D: 3, '1': 0, '2': 1, '3': 2, '4': 3 };
-        const corrRaw = String(pickField(item, ['correctOption', 'Đáp án đúng', 'Đáp án', 'Đúng']) || '')
-          .trim()
-          .toUpperCase();
-        const correctIndex = corrMap[corrRaw];
-        if (!islandId || !VALID_ISLANDS.has(islandId) || prompt.length < 5 || opts.some((o) => !o) || correctIndex === undefined) {
-          return json({ error: 'Dữ liệu câu hỏi nhập vào chưa đúng định dạng.' }, 400);
+        if (!islandId || !VALID_ISLANDS.has(islandId)) {
+          errors.push(`Dòng ${rowNum}: Môn học "${String(rawIsland || '')}" không hợp lệ.`);
+          continue;
         }
-        const rawId = String(pickField(item, ['id', 'Mã câu hỏi', 'ID']) || '').trim();
-        const qId = rawId || `q-imp-${toHex(crypto.getRandomValues(new Uint8Array(4)))}`;
-        const rawTopic = String(pickField(item, ['topic', 'Chủ đề', 'Chuyên đề']) || 'Tổng hợp').trim();
-        const rawDiff = pickField(item, ['difficulty', 'Mức độ', 'Độ khó']);
-        const rawExp = String(
-          pickField(item, ['explanation', 'Giải thích', 'Lời giải']) || 'Ôn tập kiến thức bài học.'
+        const prompt = String(
+          pickField(item, ['prompt', 'Câu hỏi', 'Nội dung câu hỏi', 'Nội dung', 'Đề bài', 'Question']) || ''
         ).trim();
+        if (prompt.length < 2) {
+          errors.push(`Dòng ${rowNum}: Nội dung câu hỏi bị trống hoặc quá ngắn.`);
+          continue;
+        }
+        const opts = [
+          String(pickField(item, ['optionA', 'Đáp án A', 'Phương án A', 'Lựa chọn A', 'A']) || '').trim(),
+          String(pickField(item, ['optionB', 'Đáp án B', 'Phương án B', 'Lựa chọn B', 'B']) || '').trim(),
+          String(pickField(item, ['optionC', 'Đáp án C', 'Phương án C', 'Lựa chọn C', 'C']) || '').trim(),
+          String(pickField(item, ['optionD', 'Đáp án D', 'Phương án D', 'Lựa chọn D', 'D']) || '').trim(),
+        ] as [string, string, string, string];
+        if (opts.some((o) => !o)) {
+          errors.push(`Dòng ${rowNum}: Thiếu phương án A/B/C/D.`);
+          continue;
+        }
+        const corrRaw = pickField(item, [
+          'correctOption',
+          'Đáp án đúng',
+          'Đáp án',
+          'Đúng',
+          'Kết quả đúng',
+          'Correct',
+        ]);
+        const correctIndex = parseCorrectOptionIndex(corrRaw, opts);
+        if (correctIndex === undefined) {
+          errors.push(`Dòng ${rowNum}: Đáp án đúng phải là A, B, C hoặc D.`);
+          continue;
+        }
+
+        const rawId = String(pickField(item, ['id', 'Mã câu hỏi', 'Mã', 'ID']) || '').trim();
+        let qId = rawId || `q-imp-${toHex(crypto.getRandomValues(new Uint8Array(4)))}`;
+        if (seenIds.has(qId)) {
+          errors.push(`Dòng ${rowNum}: Trùng Mã câu hỏi (${qId}) trong tệp.`);
+          continue;
+        }
+        const existingRow = await db
+          .prepare(`SELECT id, is_active FROM questions WHERE id = ?`)
+          .bind(qId)
+          .first<{ id: string; is_active: number }>();
+        if (existingRow) {
+          if (existingRow.is_active === 1) {
+            errors.push(`Dòng ${rowNum}: Mã câu hỏi (${qId}) đã tồn tại trong ngân hàng.`);
+            continue;
+          }
+          qId = `${qId}-${toHex(crypto.getRandomValues(new Uint8Array(2)))}`;
+        }
+        seenIds.add(qId);
+
+        const rawTopic = String(
+          pickField(item, ['topic', 'Chủ đề', 'Chuyên đề', 'Bài học', 'Nội dung kiến thức']) || 'Tổng hợp'
+        ).trim();
+        const rawDiff = pickField(item, ['difficulty', 'Mức độ', 'Độ khó', 'Mức']);
+        const rawExp = String(
+          pickField(item, ['explanation', 'Giải thích', 'Lời giải', 'Gợi ý', 'Hướng dẫn']) ||
+            'Ôn tập kiến thức bài học.'
+        ).trim();
+
+        validItems.push({
+          id: qId,
+          islandId,
+          topic: rawTopic || 'Tổng hợp',
+          difficulty: normalizeDifficultyInput(rawDiff),
+          prompt,
+          explanation: rawExp || 'Ôn tập kiến thức bài học.',
+          options: opts,
+          correctIndex,
+        });
+      }
+
+      if (errors.length > 0) {
+        return json({ error: errors.slice(0, 5).join(' '), details: errors }, 400);
+      }
+
+      await setAppSettingD1(db, 'questions_cleared', '1');
+      for (const v of validItems) {
         await db
           .prepare(`INSERT INTO questions (id, island_id, topic, difficulty, prompt, explanation, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)`)
-          .bind(
-            qId,
-            islandId,
-            rawTopic || 'Tổng hợp',
-            normalizeDifficultyInput(rawDiff),
-            prompt,
-            rawExp || 'Ôn tập kiến thức bài học.'
-          )
+          .bind(v.id, v.islandId, v.topic, v.difficulty, v.prompt, v.explanation)
           .run();
         for (let i = 0; i < 4; i++) {
           await db
             .prepare(`INSERT INTO question_options (id, question_id, option_index, content, is_correct) VALUES (?, ?, ?, ?, ?)`)
-            .bind(`${qId}-opt-${i}`, qId, i, opts[i], i === correctIndex ? 1 : 0)
+            .bind(`${v.id}-opt-${i}`, v.id, i, v.options[i], i === v.correctIndex ? 1 : 0)
             .run();
         }
-        imported += 1;
       }
-      await writeAudit(db, 'teacher', teacherId, 'IMPORT_QUESTIONS', 'question', null, `imported=${imported}`);
-      return json({ importedCount: imported }, 201);
+      await writeAudit(db, 'teacher', teacherId, 'IMPORT_QUESTIONS', 'question', null, `imported=${validItems.length}`);
+      return json({ importedCount: validItems.length }, 201);
     }
 
     const qMatch = path.match(/^\/teacher\/questions\/([^/]+)$/);
@@ -1948,10 +2108,13 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       const correctIndex = body.correctIndex;
       if (
         !VALID_ISLANDS.has(islandId) ||
-        prompt.length < 5 ||
+        prompt.length < 2 ||
         !Array.isArray(options) ||
         options.length !== 4 ||
-        typeof correctIndex !== 'number'
+        options.some((o) => typeof o !== 'string' || !o.trim()) ||
+        typeof correctIndex !== 'number' ||
+        correctIndex < 0 ||
+        correctIndex > 3
       ) {
         return json({ error: 'Dữ liệu câu hỏi không hợp lệ.' }, 400);
       }
@@ -1986,6 +2149,14 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           await db
             .prepare(`UPDATE question_options SET content = ?, is_correct = ? WHERE id = ?`)
             .bind(String(options[i]).trim(), i === correctIndex ? 1 : 0, existingOpts[i].id)
+            .run();
+        }
+      } else {
+        await db.prepare(`DELETE FROM question_options WHERE question_id = ?`).bind(questionId).run();
+        for (let i = 0; i < 4; i++) {
+          await db
+            .prepare(`INSERT INTO question_options (id, question_id, option_index, content, is_correct) VALUES (?, ?, ?, ?, ?)`)
+            .bind(`${questionId}-opt-${i}`, questionId, i, String(options[i]).trim(), i === correctIndex ? 1 : 0)
             .run();
         }
       }
