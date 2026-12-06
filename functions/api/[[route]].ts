@@ -409,7 +409,8 @@ async function ensureSeeded(db: D1Database): Promise<void> {
 
   const qCount = (await db.prepare(`SELECT COUNT(*) as cnt FROM questions`).first<{ cnt: number }>())?.cnt ?? 0;
   const clearedFlag = await getAppSettingD1(db, 'questions_cleared', '0');
-  if (qCount === 0 && clearedFlag !== '1') {
+  const v2Applied = await getAppSettingD1(db, 'seed_v2_50_applied', '0');
+  if (clearedFlag !== '1' && (qCount === 0 || v2Applied !== '1')) {
     for (const q of SEED_QUESTIONS) {
       await db
         .prepare(
@@ -428,6 +429,7 @@ async function ensureSeeded(db: D1Database): Promise<void> {
           .run();
       }
     }
+    await setAppSettingD1(db, 'seed_v2_50_applied', '1');
   }
 }
 

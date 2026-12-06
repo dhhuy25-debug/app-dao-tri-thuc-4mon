@@ -172,16 +172,17 @@ function seedCoreData(): void {
     insertClass.run('cls-4a', '4A', 'Khối 4');
   }
 
-  // 3. Seed sample curriculum questions ONLY on truly fresh initial DB (never after teacher clears them)
+  // 3. Seed curriculum questions (50 per island / 200 total) when not intentionally cleared by teacher
   const qCount = (db.prepare(`SELECT COUNT(*) as cnt FROM questions`).get() as { cnt: number }).cnt;
   const clearedFlag = getAppSetting('questions_cleared', '0');
-  if (qCount === 0 && clearedFlag !== '1') {
+  const v2Applied = getAppSetting('seed_v2_50_applied', '0');
+  if (clearedFlag !== '1' && (qCount === 0 || v2Applied !== '1')) {
     const insertQ = db.prepare(
-      `INSERT INTO questions (id, island_id, topic, difficulty, prompt, image_url, explanation, is_active)
+      `INSERT OR IGNORE INTO questions (id, island_id, topic, difficulty, prompt, image_url, explanation, is_active)
        VALUES (?, ?, ?, ?, ?, NULL, ?, 1)`
     );
     const insertOpt = db.prepare(
-      `INSERT INTO question_options (id, question_id, option_index, content, is_correct)
+      `INSERT OR IGNORE INTO question_options (id, question_id, option_index, content, is_correct)
        VALUES (?, ?, ?, ?, ?)`
     );
 
@@ -191,6 +192,7 @@ function seedCoreData(): void {
         insertOpt.run(`${q.id}-opt-${idx}`, q.id, idx, optText, idx === q.correctIndex ? 1 : 0);
       });
     }
+    setAppSetting('seed_v2_50_applied', '1');
   }
 }
 
