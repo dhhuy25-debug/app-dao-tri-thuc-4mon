@@ -1,0 +1,6 @@
+{
+  "name": "Thế Giới Đảo Tri Thức",
+  "description": "Hành trình học tập 3D Chibi tương tác qua 4 hòn đảo môn học (Toán học, Ngữ văn, Khoa học, Tiếng Anh) và chinh phục Cổng Kho Báu Tri Thức.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
